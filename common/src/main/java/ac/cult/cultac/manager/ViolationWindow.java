@@ -1,45 +1,76 @@
 package ac.cult.cultac.manager;
 
-import ac.cult.cultac.checks.Check;
-import it.unimi.dsi.fastutil.longs.Long2ObjectRBTreeMap;
-import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2IntMap;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+import java.util.ArrayDeque;
+import java.util.function.ObjIntConsumer;
 
-/**
- * A punishment group's recent violations: one check per millisecond timestamp, as the map it replaces kept them (a
- * second flag in the same millisecond replaces the first). The timestamps are kept sorted, so expiry removes only the
- * expired head instead of scanning every violation, and a count per check answers {@link #count} without iterating.
- * Not thread-safe; a group belongs to one player's punishment manager.
- */
+/** The flags a punishment group counts, oldest first; each flag counts once until it is older than the window. */
 final class ViolationWindow {
-    private final Long2ObjectRBTreeMap<Check> byTime = new Long2ObjectRBTreeMap<>();
-    private final Reference2IntOpenHashMap<Check> counts = new Reference2IntOpenHashMap<>();
+    private final ArrayDeque<Run> runs = new ArrayDeque<>();
+    private final Object2IntOpenHashMap<String> counts = new Object2IntOpenHashMap<>();
+    private int size;
+    private long added;
 
-    /** Records {@code check} at {@code time}, replacing the check already recorded at that millisecond. */
-    void add(long time, Check check) {
-        Check replaced = byTime.put(time, check);
-        if (replaced != null) decrement(replaced);
-        counts.addTo(check, 1);
+    /** Counts one flag of the check with {@code checkKey} at {@code now}. */
+    void add(long now, String checkKey) {
+        Run last = runs.peekLast();
+        if (last != null && last.time == now && last.checkKey.equals(checkKey)) {
+            last.count++;
+        } else {
+            runs.addLast(new Run(now, checkKey));
+        }
+        counts.addTo(checkKey, 1);
+        size++;
+        added++;
     }
 
-    /** Removes every violation with {@code now - time > maxAge}, as the former full scan did. */
-    void expireBefore(long now, long maxAge) {
-        while (!byTime.isEmpty()) {
-            long oldest = byTime.firstLongKey();
-            if (now - oldest <= maxAge) return;
-            decrement(byTime.remove(oldest));
+    /** The flags ever added, a mark for {@link #countAfter}. */
+    long added() {
+        return added;
+    }
+
+    /** The flags in the window added after {@code mark}. */
+    int countAfter(long mark) {
+        return (int) Math.min(size, added - mark);
+    }
+
+    /** Drops the flags more than {@code windowMillis} older than {@code now}. */
+    void expire(long now, long windowMillis) {
+        Run first;
+        while ((first = runs.peekFirst()) != null && now - first.time > windowMillis) {
+            size -= first.count;
+            if (counts.addTo(first.checkKey, -first.count) == first.count) counts.removeInt(first.checkKey);
+            runs.pollFirst();
         }
     }
 
+    /** The flags in the window. */
     int size() {
-        return byTime.size();
+        return size;
     }
 
-    /** The violations of {@code check} in the window, compared by identity. */
-    int count(Check check) {
-        return counts.getInt(check);
+    /** The flags in the window of the check with {@code checkKey}. */
+    int count(String checkKey) {
+        return counts.getInt(checkKey);
     }
 
-    private void decrement(Check check) {
-        if (counts.addTo(check, -1) == 1) counts.removeInt(check);
+    /** Hands {@code action} each check key in the window with its flag count. */
+    void forEachCount(ObjIntConsumer<String> action) {
+        for (Object2IntMap.Entry<String> entry : counts.object2IntEntrySet()) {
+            action.accept(entry.getKey(), entry.getIntValue());
+        }
+    }
+
+    /** Consecutive flags of one check at one instant. */
+    private static final class Run {
+        private final long time;
+        private final String checkKey;
+        private int count = 1;
+
+        private Run(long time, String checkKey) {
+            this.time = time;
+            this.checkKey = checkKey;
+        }
     }
 }

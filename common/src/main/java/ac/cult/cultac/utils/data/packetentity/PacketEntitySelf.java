@@ -378,25 +378,15 @@ public class PacketEntitySelf extends PacketEntity {
         return Collections.singletonList(player.boundingBox.copy());
     }
 
-    // The local player has no packet interpolation, so these must match getPossibleMovementCollisionBoxCandidates.
-    // An entity riding the local player (a passenger set on the player) reads its seat through them.
+    // The local player has no packet interpolation: on foot its position is its one simulated box. While it rides,
+    // that box follows its vehicle, and the seat its vehicle gave it is its position like any rider's.
     @Override
     public int possibleMovementCollisionBoxCandidateCount() {
-        return 1;
-    }
-
-    @Override
-    public SimpleCollisionBox possibleMovementCollisionBoxCandidate(int index, SimpleCollisionBox out) {
-        return out.set(player.boundingBox);
+        return getRiding() == null ? 1 : super.possibleMovementCollisionBoxCandidateCount();
     }
 
     @Override
     public SimpleCollisionBox positionCollisionBoxCandidate(int index, SimpleCollisionBox out) {
-        return out.set(player.boundingBox);
-    }
-
-    @Override
-    public List<SimpleCollisionBox> getPositionCollisionBoxCandidates() {
-        return getPossibleMovementCollisionBoxCandidates();
+        return getRiding() == null ? out.set(player.boundingBox) : super.positionCollisionBoxCandidate(index, out);
     }
 }
