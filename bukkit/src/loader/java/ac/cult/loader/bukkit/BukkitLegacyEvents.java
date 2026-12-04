@@ -51,9 +51,14 @@ final class BukkitLegacyEvents implements AutoCloseable {
                 BukkitLegacyEvents.class);
 
         eventBus.get(ac.grim.grimac.api.event.events.CommandExecuteEvent.class)
-                .onCommandExecute(plugin, (user, check, verbose, command, cancelled) -> {
+                .onCommandExecuteSupplier(plugin, (user, check, verbose, command, cancelled) -> {
+                    // The supplier handler keeps the verbose text lazy: it is built only when a Bukkit listener exists,
+                    // and the deprecated string handler (which logs a warning at every start) is not registered.
+                    if (ac.grim.grimac.api.events.CommandExecuteEvent.getHandlerList().getRegisteredListeners().length == 0) {
+                        return cancelled;
+                    }
                     ac.grim.grimac.api.events.CommandExecuteEvent bukkitEvent =
-                            new ac.grim.grimac.api.events.CommandExecuteEvent(user, check, verbose, command);
+                            new ac.grim.grimac.api.events.CommandExecuteEvent(user, check, verbose.get(), command);
                     Bukkit.getPluginManager().callEvent(bukkitEvent);
                     return cancelled || bukkitEvent.isCancelled();
                 });
