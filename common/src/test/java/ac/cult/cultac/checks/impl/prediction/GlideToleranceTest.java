@@ -135,4 +135,118 @@ class GlideToleranceTest {
         assertFalse(tolerance.tolerate(true, true, 0.07, FADING), "equal is not a fall");
         assertFalse(tolerance.tolerate(true, true, 0.09, FADING), "a rise flags");
     }
+
+    private static final Settings SLACK = new Settings(
+            DEFAULTS.tolerance(), DEFAULTS.budget(), 0.01, DEFAULTS.ticksAfter(), true, 0.05);
+
+    /** Runs one offset series through a fresh tolerance; a zero offset is a clean tick. Returns the passed offsets. */
+    private static double[] run(double[] series, Settings settings) {
+        GlideTolerance tolerance = new GlideTolerance();
+        double[] passed = new double[series.length];
+        for (int tick = 0; tick < series.length; tick++) {
+            double offset = series[tick];
+            boolean flagged = offset > 0.0D;
+            boolean ok = tolerance.tolerate(true, flagged, offset, settings);
+            passed[tick] = flagged && ok ? offset : -1.0D;
+        }
+        return passed;
+    }
+
+    private static int count(double[] passed, double[] series, boolean wantPassed) {
+        int n = 0;
+        for (int i = 0; i < series.length; i++) {
+            if (series[i] > 0.0D && (passed[i] >= 0.0D) == wantPassed) n++;
+        }
+        return n;
+    }
+
+    /** Whatever the pattern, what passes stays within the budget plus the leak of the ticks. */
+    private static void assertBounded(double[] passed, Settings settings) {
+        double sum = 0.0D;
+        for (double v : passed) if (v > 0.0D) sum += v;
+        double allowed = settings.budget() + settings.leak() * passed.length;
+        assertTrue(sum <= allowed + 1.0E-9, "passed " + sum + " of at most " + allowed);
+    }
+
+    private static double[] fade(int ticks, double start, double factor) {
+        double[] out = new double[ticks];
+        double v = start;
+        for (int i = 0; i < ticks; i++) {
+            out[i] = v;
+            v *= factor;
+        }
+        return out;
+    }
+
+    @Test
+    void aConstantOffsetFlagsAfterTheFirstTick() {
+        double[] series = new double[60];
+        java.util.Arrays.fill(series, 0.05);
+        double[] passed = run(series, FADING);
+        assertEquals(1, count(passed, series, true));
+        // With a 5% slack a steady offset is within the slack, but only the budget lets it pass, and it runs out.
+        assertBounded(run(series, SLACK), SLACK);
+        assertTrue(count(run(series, SLACK), series, false) > 0, "the budget runs out");
+    }
+
+    @Test
+    void aRisingOffsetFlagsAfterTheFirstTick() {
+        double[] series = new double[60];
+        for (int i = 0; i < series.length; i++) series[i] = 0.02 + 0.001 * i;
+        assertEquals(1, count(run(series, FADING), series, true));
+        assertBounded(run(series, SLACK), SLACK);
+    }
+
+    @Test
+    void aSawtoothIsBoundedByTheBudget() {
+        double[] series = new double[200];
+        for (int i = 0; i < series.length; i++) series[i] = 0.08 * Math.pow(0.9, i % 10);
+        for (Settings s : new Settings[] {FADING, SLACK}) {
+            double[] passed = run(series, s);
+            assertBounded(passed, s);
+            // Every restart is a rise: it flags (or the budget has run out already).
+            assertTrue(count(passed, series, false) >= 190 / 10, "restarts flag");
+        }
+    }
+
+    /** One 30% jump in a fading flight (a firework boost): the jump tick flags, the ticks after it fade again and pass. */
+    @Test
+    void aSingleJumpDoesNotEndTheRun() {
+        double[] series = fade(60, 0.04, 0.95);
+        series[30] = series[29] * 1.3;
+        for (int i = 31; i < series.length; i++) series[i] = series[30] * Math.pow(0.95, i - 30);
+        for (Settings s : new Settings[] {FADING, SLACK}) {
+            double[] passed = run(series, s);
+            assertEquals(1, count(passed, series, false), "only the jump tick flags with " + s);
+            assertBounded(passed, s);
+        }
+    }
+
+    /** A clean tick between flagged ticks (the engine predicted that tick) does not end the run. */
+    @Test
+    void cleanTicksBetweenDoNotEndTheRun() {
+        double[] series = fade(60, 0.09, 0.97);
+        for (int i = 0; i < series.length; i += 3) series[i] = 0.0D;
+        double[] passed = run(series, FADING);
+        assertEquals(0, count(passed, series, false));
+    }
+
+    /** Noise of a few percent on a fading offset: flags without the slack, passes with it. */
+    @Test
+    void noiseNeedsTheSlack() {
+        java.util.Random random = new java.util.Random(7);
+        double[] series = new double[60];
+        double v = 0.03;
+        for (int i = 0; i < series.length; i++) {
+            series[i] = v * (1.0D + (random.nextDouble() - 0.5D) * 0.06D);
+            v *= 0.96D;
+        }
+        assertTrue(count(run(series, FADING), series, false) > 0, "strict fading flags the noise");
+        assertEquals(0, count(run(series, SLACK), series, false));
+    }
+
+    @Test
+    void theSlackDefaultsToZero() {
+        assertEquals(0.0D, Settings.DEFAULTS.fadingSlack());
+    }
 }

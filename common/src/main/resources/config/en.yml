@@ -136,6 +136,10 @@ Simulation:
     glide-tolerance-leak: 0.05
     glide-tolerance-ticks-after: 5
     glide-tolerance-fading-only: false
+    # With fading-only: how far above the flagged tick before it an offset may be and still count as fading (0.05 = 5%,
+    # noise in the prediction). 0, the default, needs a strictly smaller offset. A rejected tick or a clean tick between
+    # flagged ticks does not end the run; the budget and its leak still bound what passes.
+    glide-tolerance-fading-slack: 0.0
 
 # Checks to see if a player entered a block during a movement
 Phase:

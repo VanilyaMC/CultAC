@@ -41,15 +41,20 @@ public final class GlideTolerance {
     /**
      * The tolerance settings, from the {@code Simulation} section. {@code fadingOnly}
      * ({@code Simulation.glide-tolerance-fading-only}, default {@code false}, which keeps the earlier behaviour): a
-     * passed run must fade, each tick's offset below the tick before it, and a new run starts only once the budget has
-     * leaked away. Without it a steady offset up to {@code leak} a tick passes for as long as the flight lasts.
+     * flagged tick passes only when its offset is below the one of the flagged tick before it (a rejected tick and clean ticks
+     * between do not end the run), and a new run starts only once the budget has leaked away. Without it a steady offset up to {@code leak} a tick passes for as long as the flight lasts.
      */
-    public record Settings(double tolerance, double budget, double leak, int ticksAfter, boolean fadingOnly) {
+    public record Settings(
+            double tolerance, double budget, double leak, int ticksAfter, boolean fadingOnly, double fadingSlack) {
         public static final Settings DEFAULTS =
-                new Settings(DEFAULT_TOLERANCE, DEFAULT_BUDGET, DEFAULT_LEAK, DEFAULT_TICKS_AFTER, false);
+                new Settings(DEFAULT_TOLERANCE, DEFAULT_BUDGET, DEFAULT_LEAK, DEFAULT_TICKS_AFTER, false, 0.0D);
 
         public Settings(double tolerance, double budget, double leak, int ticksAfter) {
-            this(tolerance, budget, leak, ticksAfter, false);
+            this(tolerance, budget, leak, ticksAfter, false, 0.0D);
+        }
+
+        public Settings(double tolerance, double budget, double leak, int ticksAfter, boolean fadingOnly) {
+            this(tolerance, budget, leak, ticksAfter, fadingOnly, 0.0D);
         }
 
         static Settings from(ConfigManager config) {
@@ -58,17 +63,27 @@ public final class GlideTolerance {
                     config.getDoubleElse("Simulation.glide-tolerance-budget", DEFAULT_BUDGET),
                     config.getDoubleElse("Simulation.glide-tolerance-leak", DEFAULT_LEAK),
                     config.getIntElse("Simulation.glide-tolerance-ticks-after", DEFAULT_TICKS_AFTER),
-                    config.getBooleanElse("Simulation.glide-tolerance-fading-only", false));
+                    config.getBooleanElse("Simulation.glide-tolerance-fading-only", false),
+                    Math.max(0.0D, config.getDoubleElse("Simulation.glide-tolerance-fading-slack", 0.0D)));
+        }
+
+        /** Whether {@code offset} fades from {@code previous}: below it, or up to {@code fadingSlack} above it. */
+        boolean fades(double offset, double previous) {
+            return fadingSlack > 0.0D ? offset <= previous * (1.0D + fadingSlack) : offset < previous;
         }
     }
 
     private int ticksSinceGlide = Integer.MAX_VALUE;
     private double used;
     private boolean exhausted;
-    /** Whether the tick before passed, and the offset it passed with: a fading run compares against it. */
-    private boolean lastPassed;
+    /**
+     * The offset of the last tick that flagged with offset flags only, whether or not it passed, and the ticks since: a
+     * fading run compares each flagged tick against it. A rejected tick does not end the run (a firework boost is one
+     * larger offset, the ticks after it fade again), and neither does a clean tick between flagged ones.
+     */
+    private double lastFlaggedOffset;
 
-    private double lastPassedOffset;
+    private int ticksSinceFlagged = Integer.MAX_VALUE;
 
     private Settings settings = Settings.DEFAULTS;
 
@@ -84,15 +99,20 @@ public final class GlideTolerance {
         }
         used = Math.max(0.0D, used - settings.leak());
         if (used == 0.0D) exhausted = false;
-        boolean runContinues = lastPassed;
-        double previousOffset = lastPassedOffset;
-        lastPassed = false;
+        boolean runContinues = ticksSinceFlagged <= settings.ticksAfter();
+        double previousOffset = lastFlaggedOffset;
+        if (onlyOffsetFlags) {
+            ticksSinceFlagged = 0;
+            lastFlaggedOffset = offset;
+        } else if (ticksSinceFlagged != Integer.MAX_VALUE) {
+            ticksSinceFlagged++;
+        }
         if (!onlyOffsetFlags || ticksSinceGlide > settings.ticksAfter()) return false;
         if (exhausted || !(offset < settings.tolerance())) return false;
         if (settings.fadingOnly()) {
             // A run fades tick on tick; one that does not is an offset the client keeps adding. A new run needs the
             // budget the last one spent to have leaked away, so runs cannot follow each other without a pause.
-            if (runContinues ? !(offset < previousOffset) : used > 0.0D) return false;
+            if (runContinues ? !settings.fades(offset, previousOffset) : used > 0.0D) return false;
         }
         if (used + offset > settings.budget()) {
             // Spent: nothing more passes until the tolerated offsets have leaked away.
@@ -100,8 +120,6 @@ public final class GlideTolerance {
             return false;
         }
         used += offset;
-        lastPassed = true;
-        lastPassedOffset = offset;
         return true;
     }
 
@@ -110,8 +128,8 @@ public final class GlideTolerance {
         ticksSinceGlide = Integer.MAX_VALUE;
         used = 0.0D;
         exhausted = false;
-        lastPassed = false;
-        lastPassedOffset = 0.0D;
+        lastFlaggedOffset = 0.0D;
+        ticksSinceFlagged = Integer.MAX_VALUE;
     }
 
     /** Whether {@code check} is one of the offset flags a glide tick may pass. */
