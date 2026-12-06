@@ -279,4 +279,36 @@ class GlideToleranceTest {
     void theFloorDefaultsToZero() {
         assertEquals(0.0D, Settings.DEFAULTS.fadingFloor());
     }
+
+    /**
+     * Hopping with the elytra on (VanilyaTV, 2026-12-06 17:14): every hop starts a glide with the same offset 0.1108.
+     * Each start is a new run and passes while the budget holds; the budget still bounds the whole.
+     */
+    @Test
+    void aGlideThatStartsAgainIsANewRun() {
+        GlideTolerance tolerance = new GlideTolerance();
+        int passedStarts = 0;
+        double passedSum = 0.0D;
+        for (int hop = 0; hop < 40; hop++) {
+            boolean ok = tolerance.tolerate(true, true, 0.1108, SLACK);
+            if (hop < 5) assertTrue(ok, "hop " + hop);
+            if (ok) {
+                passedStarts++;
+                passedSum += 0.1108;
+            }
+            for (int tick = 0; tick < 5; tick++) tolerance.tolerate(false, false, 0.0, SLACK);
+        }
+        assertTrue(passedStarts < 40, "the budget runs out in the end");
+        assertTrue(passedSum <= SLACK.budget() + SLACK.leak() * 240 + 1.0E-9, "passed " + passedSum);
+    }
+
+    /** A steady glide is still one run: the start exception does not reach ticks inside it. */
+    @Test
+    void theStartExceptionDoesNotReachTicksInsideAGlide() {
+        GlideTolerance tolerance = new GlideTolerance();
+        assertTrue(tolerance.tolerate(true, true, 0.08, FADING));
+        assertTrue(tolerance.tolerate(true, true, 0.07, FADING));
+        assertFalse(tolerance.tolerate(true, true, 0.07, FADING));
+        assertFalse(tolerance.tolerate(true, true, 0.09, FADING));
+    }
 }

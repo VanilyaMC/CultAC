@@ -97,6 +97,9 @@ public final class GlideTolerance {
 
     private int ticksSinceFlagged = Integer.MAX_VALUE;
 
+    /** Whether the tick before was a glide tick: the first glide tick after a pause starts a new glide. */
+    private boolean previousGlide;
+
     /** Flagged ticks in a row that did not fall below the one before (the slack lets one pass, never a steady offset). */
     private int flatStreak;
 
@@ -107,6 +110,11 @@ public final class GlideTolerance {
      * {@code onlyOffsetFlags}: the tick flagged, with offset flags only. Returns whether the flags are tolerated.
      */
     public boolean tolerate(boolean glideTick, boolean onlyOffsetFlags, double offset, Settings settings) {
+        // A glide that starts again (a hop with the elytra on, a glide that lands and starts at once) leaves the same
+        // start offset every time (VanilyaTV, 2026-12-06 17:14: 0.110825 and 0.134967 over and over); it is a new run
+        // and may start while the budget still holds part of the last one. The budget and its leak still bound it.
+        boolean glideStart = glideTick && !previousGlide;
+        previousGlide = glideTick;
         if (glideTick) {
             ticksSinceGlide = 0;
         } else if (ticksSinceGlide != Integer.MAX_VALUE) {
@@ -114,7 +122,7 @@ public final class GlideTolerance {
         }
         used = Math.max(0.0D, used - settings.leak());
         if (used == 0.0D) exhausted = false;
-        boolean runContinues = ticksSinceFlagged <= settings.ticksAfter();
+        boolean runContinues = !glideStart && ticksSinceFlagged <= settings.ticksAfter();
         double previousOffset = lastFlaggedOffset;
         if (onlyOffsetFlags) {
             ticksSinceFlagged = 0;
@@ -131,7 +139,7 @@ public final class GlideTolerance {
         if (settings.fadingOnly() && !belowFloor) {
             // A run fades tick on tick; one that does not is an offset the client keeps adding. A new run needs the
             // budget the last one spent to have leaked away, so runs cannot follow each other without a pause.
-            if (runContinues ? !settings.fades(offset, previousOffset) : used > 0.0D) return false;
+            if (runContinues ? !settings.fades(offset, previousOffset) : !glideStart && used > 0.0D) return false;
             // The slack is for the noise of one tick; two ticks in a row that do not fall are a steady offset.
             if (runContinues && flatStreak > 1) return false;
         }
@@ -152,6 +160,7 @@ public final class GlideTolerance {
         lastFlaggedOffset = 0.0D;
         ticksSinceFlagged = Integer.MAX_VALUE;
         flatStreak = 0;
+        previousGlide = false;
     }
 
     /** Whether {@code check} is one of the offset flags a glide tick may pass. */
