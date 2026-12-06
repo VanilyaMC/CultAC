@@ -85,6 +85,9 @@ public final class GlideTolerance {
 
     private int ticksSinceFlagged = Integer.MAX_VALUE;
 
+    /** Flagged ticks in a row that did not fall below the one before (the slack lets one pass, never a steady offset). */
+    private int flatStreak;
+
     private Settings settings = Settings.DEFAULTS;
 
     /**
@@ -104,6 +107,7 @@ public final class GlideTolerance {
         if (onlyOffsetFlags) {
             ticksSinceFlagged = 0;
             lastFlaggedOffset = offset;
+            flatStreak = runContinues && !(offset < previousOffset) ? flatStreak + 1 : 0;
         } else if (ticksSinceFlagged != Integer.MAX_VALUE) {
             ticksSinceFlagged++;
         }
@@ -113,6 +117,8 @@ public final class GlideTolerance {
             // A run fades tick on tick; one that does not is an offset the client keeps adding. A new run needs the
             // budget the last one spent to have leaked away, so runs cannot follow each other without a pause.
             if (runContinues ? !settings.fades(offset, previousOffset) : used > 0.0D) return false;
+            // The slack is for the noise of one tick; two ticks in a row that do not fall are a steady offset.
+            if (runContinues && flatStreak > 1) return false;
         }
         if (used + offset > settings.budget()) {
             // Spent: nothing more passes until the tolerated offsets have leaked away.
@@ -130,6 +136,7 @@ public final class GlideTolerance {
         exhausted = false;
         lastFlaggedOffset = 0.0D;
         ticksSinceFlagged = Integer.MAX_VALUE;
+        flatStreak = 0;
     }
 
     /** Whether {@code check} is one of the offset flags a glide tick may pass. */

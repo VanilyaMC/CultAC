@@ -184,9 +184,14 @@ class GlideToleranceTest {
         java.util.Arrays.fill(series, 0.05);
         double[] passed = run(series, FADING);
         assertEquals(1, count(passed, series, true));
-        // With a 5% slack a steady offset is within the slack, but only the budget lets it pass, and it runs out.
-        assertBounded(run(series, SLACK), SLACK);
-        assertTrue(count(run(series, SLACK), series, false) > 0, "the budget runs out");
+        // With the slack one tick of no fall passes (noise); a steady offset flags from the third tick on.
+        double[] slackPassed = run(series, SLACK);
+        assertTrue(count(slackPassed, series, true) <= 2, "passed " + count(slackPassed, series, true));
+        assertBounded(slackPassed, SLACK);
+        // An offset below the leak, the case that passed for ever: 0.0099 a tick for a minute.
+        double[] tiny = new double[1200];
+        java.util.Arrays.fill(tiny, 0.0099);
+        assertTrue(count(run(tiny, SLACK), tiny, true) <= 2);
     }
 
     @Test
