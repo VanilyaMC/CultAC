@@ -66,6 +66,17 @@ public class Check extends CultProcessor implements AbstractCheck {
 
     private boolean isEnabled;
 
+    /** config.yml's {@code history.min-flag-interval-ms}: at most one history row per this many ms for this check and player. */
+    @Getter(AccessLevel.NONE)
+    private long historyMinIntervalMs;
+
+    @Getter(AccessLevel.NONE)
+    private long lastHistoryWriteMs;
+
+    /** config.yml's {@code silent-in-worlds}: worlds in which this check records no flag. */
+    @Getter(AccessLevel.NONE)
+    private WorldSilence worldSilence = WorldSilence.NONE;
+
     @Getter(AccessLevel.NONE)
     private final boolean runsUnheld;
 
@@ -338,7 +349,13 @@ public class Check extends CultProcessor implements AbstractCheck {
         return !switchedOff
                 && !player.isDisabled()
                 && (!experimental || player.isExperimentalChecks())
-                && !exemptPermission;
+                && !exemptPermission
+                && !silentInThisWorld();
+    }
+
+    /** Whether config.yml's {@code silent-in-worlds} holds this check quiet in the player's world. */
+    private boolean silentInThisWorld() {
+        return worldSilence.names(checkName) && worldSilence.silences(checkName, player.getWorldName());
     }
 
     /** A flag of an unheld check that runs counts toward the check's own setbacks and reaches no consumer. */
@@ -402,13 +419,26 @@ public class Check extends CultProcessor implements AbstractCheck {
         violations++;
         PlayerObserver observer = player.observer;
         if (observer != null) observer.flagged(this, violations, recorded != null ? recorded : verbose);
-        if (verboseData != null) {
+        if (verboseData != null && historyDue()) {
             CultAPI.INSTANCE
                     .getDataStoreLifecycle()
                     .liveWriteHooks()
                     .recordFlagDataFromCheck(player, this, violations, verboseData);
         }
         player.punishmentManager.handleAlert(player, memoize(alertText), memoize(verbose), this);
+    }
+
+    /**
+     * Whether this flag gets its own history row. With {@code history.min-flag-interval-ms} above 0, a flag that follows the
+     * last stored one within that interval is left out of the history only (its violation count, setback, punishment and
+     * alert are unchanged), so a flood of one check's flags does not become a flood of database rows.
+     */
+    private boolean historyDue() {
+        if (historyMinIntervalMs <= 0) return true;
+        long now = System.currentTimeMillis();
+        if (now - lastHistoryWriteMs < historyMinIntervalMs) return false;
+        lastHistoryWriteMs = now;
+        return true;
     }
 
     private boolean defer(
@@ -492,6 +522,8 @@ public class Check extends CultProcessor implements AbstractCheck {
 
             if (setbackVL == -1) setbackVL = Double.MAX_VALUE;
         }
+        worldSilence = WorldSilence.from(configuration);
+        historyMinIntervalMs = Math.max(0, configuration.getIntElse("history.min-flag-interval-ms", 0));
         onReload(configuration);
     }
 

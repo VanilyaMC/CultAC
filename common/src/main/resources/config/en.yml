@@ -74,6 +74,19 @@ linear-interpolation-channels:
 # their own flags. Plugins that listen for flag events see no flag of a check no group names. A reload applies a change.
 skip-unheld-checks: false
 
+# Checks that record no flag (no alert, no setback, no packet cancel, no history row) in the worlds listed. For worlds where
+# nobody can fight: list the combat checks by their check name. Movement, breaking, placing and packet checks stay on
+# unless you list them. Empty lists, the default, change nothing. A reload applies a change.
+silent-in-worlds:
+  worlds: []
+  checks: []
+
+# history.min-flag-interval-ms: with a value above 0, a check keeps at most one history row per player in that many
+# milliseconds. The flag itself still counts: violation level, setback, punishment and alert are unchanged; only the extra
+# rows of a flood of the same flag are left out of the database. 0, the default, stores every flag.
+history:
+  min-flag-interval-ms: 0
+
 # How many inventory clicks should we allow per server tick?
 # Any clicks after this threshold is reached will be cancelled.
 # Set to -1 to disable.
