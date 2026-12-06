@@ -23,7 +23,7 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/** config.yml's {@code silent-in-worlds} and {@code history.min-flag-interval-ms}, on a real check of a real player. */
+/** config.yml's {@code silent-in-worlds} and {@code history-min-flag-interval-ms}, on a real check of a real player. */
 class QuietWorldsAndHistoryTest {
     private static final Vec3 SAFE = new Vec3(4, 64, 2);
 
@@ -50,7 +50,7 @@ class QuietWorldsAndHistoryTest {
         ConfigManager config = mock(ConfigManager.class);
         when(config.getBooleanElse(anyString(), anyBoolean())).thenAnswer(i -> i.getArgument(1));
         when(config.getIntElse(anyString(), anyInt())).thenAnswer(i -> i.getArgument(1));
-        when(config.getIntElse(eq("history.min-flag-interval-ms"), anyInt())).thenReturn(intervalMs);
+        when(config.getIntElse(eq("history-min-flag-interval-ms"), anyInt())).thenReturn(intervalMs);
         when(config.getDoubleElse(anyString(), anyDouble())).thenAnswer(i -> i.getArgument(1));
         when(config.getStringElse(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
         when(config.getStringListElse(anyString(), any())).thenAnswer(i -> i.getArgument(1));

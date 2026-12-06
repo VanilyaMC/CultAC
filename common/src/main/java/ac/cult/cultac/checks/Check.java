@@ -66,7 +66,7 @@ public class Check extends CultProcessor implements AbstractCheck {
 
     private boolean isEnabled;
 
-    /** config.yml's {@code history.min-flag-interval-ms}: at most one history row per this many ms for this check and player. */
+    /** config.yml's {@code history-min-flag-interval-ms}: at most one history row per this many ms for this check and player. */
     @Getter(AccessLevel.NONE)
     private long historyMinIntervalMs;
 
@@ -434,7 +434,7 @@ public class Check extends CultProcessor implements AbstractCheck {
     }
 
     /**
-     * Whether this flag gets its own history row. With {@code history.min-flag-interval-ms} above 0, a flag that follows the
+     * Whether this flag gets its own history row. With {@code history-min-flag-interval-ms} above 0, a flag that follows the
      * last stored one within that interval is left out of the history only (its violation count, setback, punishment and
      * alert are unchanged), so a flood of one check's flags does not become a flood of database rows.
      */
@@ -528,7 +528,7 @@ public class Check extends CultProcessor implements AbstractCheck {
             if (setbackVL == -1) setbackVL = Double.MAX_VALUE;
         }
         worldSilence = WorldSilence.from(configuration);
-        historyMinIntervalMs = Math.max(0, configuration.getIntElse("history.min-flag-interval-ms", 0));
+        historyMinIntervalMs = Math.max(0, configuration.getIntElse("history-min-flag-interval-ms", 0));
         onReload(configuration);
     }
 
