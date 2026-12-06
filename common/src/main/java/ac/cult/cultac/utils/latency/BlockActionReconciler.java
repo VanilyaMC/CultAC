@@ -218,7 +218,7 @@ public final class BlockActionReconciler {
 
     /**
      * Tracks ServerPlayerGameMode#destroyPos: a START_DESTROY_BLOCK sets it, a STOP_DESTROY_BLOCK at that position or
-     * any ABORT_DESTROY_BLOCK ends the session.
+     * any ABORT_DESTROY_BLOCK ends the session. Called as each dig is passed on to the server, in that order.
      */
     public void digReachedServer(ServerboundPlayerAction packet) {
         switch (packet.action()) {
@@ -237,13 +237,21 @@ public final class BlockActionReconciler {
      * as an ABORT with its sequence, which ends the session without destroying the block and acknowledges the sequence.
      */
     public void abortServerDestroy(PacketReceiveEvent<ServerboundPlayerAction> event, ServerboundPlayerAction packet) {
-        if (player.isBedrockMovement() || player.isObserveOnly()) return;
-        if (serverDropsActions()) return;
-        if (packet.action() != PlayerAction.STOP_DESTROY_BLOCK
-                || !packet.position().equals(serverDestroyPos)) return;
+        if (player.isObserveOnly()) return;
+        ServerboundPlayerAction abort = abortInPlaceOf(packet);
+        if (abort == null) return;
         event.setCancelled(false);
-        event.replace(new ServerboundPlayerAction(
-                PlayerAction.ABORT_DESTROY_BLOCK, packet.position(), packet.direction(), packet.sequence()));
+        event.replace(abort);
+    }
+
+    /** The ABORT that goes to the server in place of {@code packet} when the server must not receive it, or null. */
+    public @Nullable ServerboundPlayerAction abortInPlaceOf(ServerboundPlayerAction packet) {
+        if (player.isBedrockMovement() || player.isObserveOnly()) return null;
+        if (serverDropsActions()) return null;
+        if (packet.action() != PlayerAction.STOP_DESTROY_BLOCK
+                || !packet.position().equals(serverDestroyPos)) return null;
+        return new ServerboundPlayerAction(
+                PlayerAction.ABORT_DESTROY_BLOCK, packet.position(), packet.direction(), packet.sequence());
     }
 
     public void rejectDig(ServerboundPlayerAction packet) {

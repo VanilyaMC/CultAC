@@ -67,6 +67,13 @@ public class CompensatedWorld {
     // The last getChunk answer, null included; valid while chunkEpoch equals lastChunkEpoch.
     private long lastChunkPosition;
     private CachedChunk lastChunk;
+    // Whether the last getChunk answer's position has a sent column in flight.
+    private boolean lastChunkInFlight;
+    private final Long2ObjectOpenHashMap<InFlightColumn> inFlight = new Long2ObjectOpenHashMap<>();
+    private boolean inFlightView;
+    private boolean readInFlight;
+    private long inFlightBoundsEpoch = -1L;
+    private int inFlightMinX, inFlightMaxX, inFlightMinZ, inFlightMaxZ;
     private long lastChunkEpoch = -1;
     private final Long2ObjectOpenHashMap<String> chunkDimensions = new Long2ObjectOpenHashMap<>();
     // Packet locations for blocks
@@ -178,6 +185,9 @@ public class CompensatedWorld {
     public ClientBlockGeometry geometry() {
         return geometry;
     }
+
+    /** A column sent to the client whose proof transaction is not answered yet, as it was sent. */
+    private record InFlightColumn(CachedChunk chunk, String dimension, int transaction, int level) {}
 
     public static final class CachedChunk {
         private final CachedSection[] sections;
@@ -343,6 +353,9 @@ public class CompensatedWorld {
         private final PalettedSection states;
         private int nonEmptyBlockCount;
         private int fluidCount;
+        /** The fluid count of these contents, which a received count may differ from; -1 until counted. */
+        private int countedFluidCount = -1;
+
         private volatile boolean shared;
         private long lastMutatedNanos;
         private int poolReferences;
@@ -426,7 +439,9 @@ public class CompensatedWorld {
         public CachedSection mutableCopy() {
             mutableCopyCounter.incrementAndGet();
             // An exact copy: its counts are this section's.
-            return new CachedSection(states.copy(), nonEmptyBlockCount, fluidCount);
+            var copy = new CachedSection(states.copy(), nonEmptyBlockCount, fluidCount);
+            copy.countedFluidCount = countedFluidCount;
+            return copy;
         }
 
         public static CachedSection createAirSection() {
@@ -463,6 +478,12 @@ public class CompensatedWorld {
 
         int fluidCount() {
             return fluidCount;
+        }
+
+        /** The fluid count of these contents, counted on the first call; callers hold the lock of a pool holding it. */
+        int countedFluidCount() {
+            if (countedFluidCount < 0) countedFluidCount = (int) (counts(states) >>> 32);
+            return countedFluidCount;
         }
 
         public long getLastMutatedNanos() {
@@ -506,6 +527,10 @@ public class CompensatedWorld {
             this.cachedContentHashValid = true;
         }
 
+        static boolean isNotAir(int state) {
+            return !facts(state).has(StateFacts.AIR);
+        }
+
         private static StateFacts facts(int state) {
             return DataTables.defaults().registry().facts(state);
         }
@@ -522,32 +547,36 @@ public class CompensatedWorld {
         }
 
         private void recalcCounts() {
-            long counts = states.weightSumWithin(COUNT_WEIGHTS);
-            if (counts >= 0) {
-                nonEmptyBlockCount = (int) counts;
-                fluidCount = (int) (counts >>> 32);
-                return;
-            }
-            nonEmptyBlockCount = 0;
-            fluidCount = 0;
-            int lone = states.loneEntry();
-            if (lone >= 0) addCounts(lone, states.size());
-            else states.forEachCountWithin(DataTables.defaults().registry().stateCount(), this::addCounts);
+            long counts = counts(states);
+            nonEmptyBlockCount = (int) counts;
+            fluidCount = (int) (counts >>> 32);
+            countedFluidCount = fluidCount;
         }
 
-        private void addCounts(int state, int count) {
-            var facts = facts(state);
-            if (!facts.has(StateFacts.AIR)) {
-                nonEmptyBlockCount += count;
-                if (!facts.fluid().equals("minecraft:empty")) fluidCount += count;
-            }
+        /** The non-air block count of {@code states} in the low 32 bits, its fluid count in the high 32. */
+        private static long counts(PalettedSection states) {
+            long counts = states.weightSumWithin(COUNT_WEIGHTS);
+            if (counts >= 0) return counts;
+            long[] sum = new long[1];
+            PalettedSection.CountConsumer add = (state, count) -> {
+                var facts = facts(state);
+                if (!facts.has(StateFacts.AIR))
+                    sum[0] += facts.fluid().equals("minecraft:empty") ? count : count + ((long) count << 32);
+            };
+            int lone = states.loneEntry();
+            if (lone >= 0) add.accept(lone, states.size());
+            else states.forEachCountWithin(DataTables.defaults().registry().stateCount(), add);
+            return sum[0];
         }
 
         private void decrementCounts(int state) {
             var facts = facts(state);
             if (!facts.has(StateFacts.AIR)) {
                 nonEmptyBlockCount--;
-                if (!facts.fluid().equals("minecraft:empty")) fluidCount--;
+                if (!facts.fluid().equals("minecraft:empty")) {
+                    fluidCount--;
+                    if (countedFluidCount >= 0) countedFluidCount--;
+                }
             }
         }
 
@@ -555,7 +584,10 @@ public class CompensatedWorld {
             var facts = facts(state);
             if (!facts.has(StateFacts.AIR)) {
                 nonEmptyBlockCount++;
-                if (!facts.fluid().equals("minecraft:empty")) fluidCount++;
+                if (!facts.fluid().equals("minecraft:empty")) {
+                    fluidCount++;
+                    if (countedFluidCount >= 0) countedFluidCount++;
+                }
             }
         }
     }
@@ -857,6 +889,9 @@ public class CompensatedWorld {
                 player.y = playerPosition.y;
                 player.z = playerPosition.z;
                 player.boundingBox = GetBoundingBox.getCollisionBoxForPlayer(player, player.x, player.y, player.z);
+                // ClientLevel#syncBlockState snaps with Entity#absSnapTo and sends nothing: the client picks its next
+                // use-on or dig from here, before any movement reports it.
+                player.packetStateData.clientSidePosition = playerPosition;
             }
         }
     }
@@ -1163,6 +1198,10 @@ public class CompensatedWorld {
             int sectionIndex = offsetY >> 4;
             CachedSection section = column.getOrCreateSection(sectionIndex);
             if (section == null) return;
+            // LevelChunk#setBlockState drops an air write into a section whose count is 0 and keeps its contents.
+            if (section.isEmpty()
+                    && emptySectionsHoldOnlyAir()
+                    && DataTables.defaults().registry().facts(combinedState).has(StateFacts.AIR)) return;
             if (section.isShared()) {
                 section = prepareSectionForWrite(chunkX, sectionIndex, chunkZ, section);
                 column.setSection(sectionIndex, section);
@@ -1394,7 +1433,11 @@ public class CompensatedWorld {
                 SectionPool pool = SectionPool.forChunk(
                         dimension, candidate.key().chunkX, candidate.key().sectionIndex, candidate.key().chunkZ);
                 SectionPool.ReinternResult result =
-                        pool.tryReinternRetained(section, candidate.state().nextComparisonIndex(), comparisonBudget);
+                        pool.tryReinternRetained(
+                        section,
+                        candidate.state().nextComparisonIndex(),
+                        comparisonBudget,
+                        emptySectionsHoldOnlyAir());
                 if (!result.complete()) {
                     candidate.state().nextComparisonIndex = result.nextComparisonIndex();
                     break;
@@ -1424,7 +1467,9 @@ public class CompensatedWorld {
     }
 
     private CachedSection prepareSectionForWrite(int chunkX, int sectionIndex, int chunkZ, CachedSection section) {
-        if (section.isEmpty() && !section.hasFluid()) {
+        if (section.isEmpty()
+                && !section.hasFluid()
+                && !(emptySectionsHoldOnlyAir() && section.maybeHas(CachedSection::isNotAir))) {
             return CachedSection.createAirSection();
         }
 
@@ -1434,6 +1479,16 @@ public class CompensatedWorld {
         }
         SectionPool.releaseSectionReference(dimension, chunkX, sectionIndex, chunkZ, section);
         return section.mutableCopy();
+    }
+
+    /** LevelChunk#getBlockState and #setBlockState read a section whose received count reached 0 as air. */
+    private boolean emptySectionsHoldOnlyAir() {
+        return !player.isBedrockMovement() && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_11);
+    }
+
+    /** Whether {@link #getBlockStateIdAt} reads every cell of {@code section} as air. */
+    public boolean readsAsAir(CachedSection section) {
+        return section.isEmpty() && emptySectionsHoldOnlyAir();
     }
 
     public String dimensionForChunk(int chunkX, int chunkZ) {
@@ -1516,7 +1571,8 @@ public class CompensatedWorld {
             if (column == null || y < 0 || (y >> 4) >= column.sectionCount()) return 0;
 
             CachedSection section = column.getSection(y >> 4);
-            if (section != null) return section.getStateId(CachedChunk.index(x & 0xF, y & 0xF, z & 0xF));
+            if (section != null && !readsAsAir(section))
+                return section.getStateId(CachedChunk.index(x & 0xF, y & 0xF, z & 0xF));
         } catch (Exception ignored) {
         }
 
@@ -1571,7 +1627,8 @@ public class CompensatedWorld {
         int fromZ = Math.max(minZ, chunkZ << 4), toZ = Math.min(maxZ, chunkZ << 4 | 15);
         for (long sectionY = low >> 4; sectionY <= high >> 4; sectionY++) {
             CachedSection section = column.getSection((int) sectionY);
-            if (section == null || !section.maybeHas(matches)) continue;
+            if (section == null || !section.maybeHas(matches) || readsAsAir(section))
+                continue;
             int fromY = (int) Math.max(low, sectionY << 4), toY = (int) Math.min(high, sectionY << 4 | 15);
             for (int x = fromX; x <= toX; x++)
                 for (int y = fromY; y <= toY; y++)
@@ -1594,12 +1651,15 @@ public class CompensatedWorld {
         int y = pos.getY() - minHeight;
         if (y < 0 || (y >> 4) >= column.sectionCount()) return 0;
         CachedSection section = column.getSection(y >> 4);
-        return section == null ? 0 : section.getStateId(CachedChunk.index(pos.getX() & 0xF, y & 0xF, pos.getZ() & 0xF));
+        return section == null || readsAsAir(section)
+                ? 0
+                : section.getStateId(CachedChunk.index(pos.getX() & 0xF, y & 0xF, pos.getZ() & 0xF));
     }
 
     /**
-     * Whether a section holding part of the inclusive block range has fluid, as 26.1+
-     * EntityFluidInteraction#hasFluidAndLoaded asks before it scans for fluid. False proves every cell in the range
+     * Whether a section holding part of the inclusive block range, or of the cells beside it in X and Z, has fluid, as
+     * 26.1+ EntityFluidInteraction#hasFluidAndLoaded asks for the fluid interaction box before it scans it, by the
+     * counts its chunk packet carried. Where those are the counts of the cells, false proves every cell in the range
      * reads without fluid: cells of unloaded columns and outside the height read as air. While the selection snapshot
      * is read, cells can hold original states their sections no longer do, so nothing is ruled out; a block-entity
      * pass replay's states are read cell by cell.
@@ -1626,7 +1686,8 @@ public class CompensatedWorld {
     private boolean sectionsMayHaveFluid(int x0, int y0, int z0, int x1, int y1, int z1) {
         long top = (long) y1 - minHeight;
         if (top < 0) return false;
-        int chunkX0 = x0 >> 4, chunkX1 = x1 >> 4, chunkZ0 = z0 >> 4, chunkZ1 = z1 >> 4;
+        int chunkX0 = (int) (((long) x0 - 1) >> 4), chunkX1 = (int) (((long) x1 + 1) >> 4);
+        int chunkZ0 = (int) (((long) z0 - 1) >> 4), chunkZ1 = (int) (((long) z1 + 1) >> 4);
         // An entity's box spans a few columns; a larger range keeps its cell scan rather than a column walk.
         if ((long) chunkX1 - chunkX0 >= 8 || (long) chunkZ1 - chunkZ0 >= 8) return true;
         int section0 = (int) (Math.max(0L, (long) y0 - minHeight) >> 4);
@@ -1654,12 +1715,26 @@ public class CompensatedWorld {
     }
 
     public CachedChunk getChunk(int chunkX, int chunkZ) {
-        if (!clientChunkCache.contains(chunkX, chunkZ)) return null;
         long chunkPosition = chunkPositionToLong(chunkX, chunkZ);
-        if (chunkPosition == lastChunkPosition && chunkEpoch == lastChunkEpoch) return lastChunk;
+        if (!clientChunkCache.contains(chunkX, chunkZ)) {
+            CachedChunk sent = inFlight.isEmpty() ? null : inFlightOver(chunkPosition, null);
+            if (sent == null) return null;
+            readInFlight = true;
+            return inFlightView ? sent : null;
+        }
+        if (chunkPosition == lastChunkPosition && chunkEpoch == lastChunkEpoch) {
+            if (lastChunkInFlight) readInFlight = true;
+            return lastChunk;
+        }
         CachedChunk chunk = chunks.get(chunkPosition);
+        CachedChunk sent = inFlight.isEmpty() ? null : inFlightOver(chunkPosition, chunk);
+        if (sent != null) {
+            readInFlight = true;
+            if (inFlightView) chunk = sent;
+        }
         lastChunkPosition = chunkPosition;
         lastChunk = chunk;
+        lastChunkInFlight = sent != null;
         lastChunkEpoch = chunkEpoch;
         return chunk;
     }
@@ -1669,22 +1744,91 @@ public class CompensatedWorld {
      * its length follows the client's view and not the range.
      */
     public int minViewChunkX() {
-        return clientChunkCache.minX();
+        int min = clientChunkCache.minX();
+        return inFlightBounds() ? Math.min(min, inFlightMinX) : min;
     }
 
     /** {@link #getChunk} is null for every chunk X above this. */
     public int maxViewChunkX() {
-        return clientChunkCache.maxX();
+        int max = clientChunkCache.maxX();
+        return inFlightBounds() ? Math.max(max, inFlightMaxX) : max;
     }
 
     /** {@link #getChunk} is null for every chunk Z below this. */
     public int minViewChunkZ() {
-        return clientChunkCache.minZ();
+        int min = clientChunkCache.minZ();
+        return inFlightBounds() ? Math.min(min, inFlightMinZ) : min;
     }
 
     /** {@link #getChunk} is null for every chunk Z above this. */
     public int maxViewChunkZ() {
-        return clientChunkCache.maxZ();
+        int max = clientChunkCache.maxZ();
+        return inFlightBounds() ? Math.max(max, inFlightMaxZ) : max;
+    }
+
+    /**
+     * Whether the in-flight view shows a sent column, with the inclusive chunk bounds of those columns in the
+     * inFlightMin/Max fields. A client that has handled a column has handled the cache center sent before it, so the
+     * view range covers each column it shows.
+     */
+    private boolean inFlightBounds() {
+        if (!inFlightView || inFlight.isEmpty()) return false;
+        if (inFlightBoundsEpoch != chunkEpoch) {
+            inFlightBoundsEpoch = chunkEpoch;
+            inFlightMinX = inFlightMinZ = Integer.MAX_VALUE;
+            inFlightMaxX = inFlightMaxZ = Integer.MIN_VALUE;
+            for (var entry : inFlight.long2ObjectEntrySet()) {
+                InFlightColumn sent = entry.getValue();
+                if (sent.level() != level || !sent.dimension().equals(visibleDimension)) continue;
+                int x = chunkXFromPosition(entry.getLongKey()), z = chunkZFromPosition(entry.getLongKey());
+                inFlightMinX = Math.min(inFlightMinX, x);
+                inFlightMaxX = Math.max(inFlightMaxX, x);
+                inFlightMinZ = Math.min(inFlightMinZ, z);
+                inFlightMaxZ = Math.max(inFlightMaxZ, z);
+            }
+        }
+        return inFlightMinX <= inFlightMaxX;
+    }
+
+    /**
+     * The column sent for the position while its proof is in flight, when it is newer than {@code stored}, in the
+     * client's current level; null for none.
+     */
+    private CachedChunk inFlightOver(long chunkPosition, CachedChunk stored) {
+        InFlightColumn sent = inFlight.get(chunkPosition);
+        if (sent == null || sent.level() != level || !sent.dimension().equals(visibleDimension)) return null;
+        if (stored != null && stored.getTransaction() >= sent.transaction()) return null;
+        return sent.chunk();
+    }
+
+    /**
+     * Clears the mark {@link #readInFlight} reports. Until the next call, every read of a position with a sent column
+     * in flight sets it, whether or not the view shows that column.
+     */
+    public void watchInFlight() {
+        readInFlight = false;
+    }
+
+    /** Whether a read since {@link #watchInFlight} touched a position whose sent column is in flight. */
+    public boolean readInFlight() {
+        return readInFlight;
+    }
+
+    /**
+     * Shows each column the server sent whose proof is in flight in place of the stored one, as a client that has
+     * already handled the packets holds it. Off outside a prediction that asks for it.
+     */
+    public void setInFlightView(boolean view) {
+        if (inFlightView == view) return;
+        inFlightView = view;
+        chunksChanged();
+    }
+
+    /** Whether a column sent for the chunk position is in flight in the client's current level. */
+    public boolean hasInFlightColumn(int chunkX, int chunkZ) {
+        if (inFlight.isEmpty()) return false;
+        long chunkPosition = chunkPositionToLong(chunkX, chunkZ);
+        return inFlightOver(chunkPosition, chunks.get(chunkPosition)) != null;
     }
 
     /** Whether a walk over these chunk ranges is long enough to bound by {@link #storedChunkBounds} first. */
@@ -1708,6 +1852,7 @@ public class CompensatedWorld {
     }
 
     public boolean isChunkLoaded(int chunkX, int chunkZ) {
+        if (inFlightView && !inFlight.isEmpty()) return getChunk(chunkX, chunkZ) != null;
         long chunkPosition = chunkPositionToLong(chunkX, chunkZ);
         if (!clientChunkCache.contains(chunkX, chunkZ)) return false;
         if (lastChunk != null && chunkPosition == lastChunkPosition && chunkEpoch == lastChunkEpoch) return true;
@@ -1827,6 +1972,8 @@ public class CompensatedWorld {
     /** Login creates fresh level data even when the dimension key is unchanged. */
     public void onClientLogin() {
         level++;
+        inFlight.clear();
+        chunksChanged();
         clientGameTime = 0;
         clientPeaceful = false;
         clientRainLevel = 0.0F;
@@ -1947,8 +2094,11 @@ public class CompensatedWorld {
         long chunkPosition = chunkPositionToLong(chunkX, chunkZ);
         serverBlockView.columnSent(chunkX, chunkZ);
         int queuedLevel = level;
+        inFlight.put(chunkPosition, new InFlightColumn(chunk, dimension, transaction, queuedLevel));
+        chunksChanged();
         player.latencyUtils.addRealTimeTask(transaction, () -> {
             serverBlockView.columnApplied(chunkX, chunkZ);
+            landInFlight(chunkPosition, transaction);
             if (queuedLevel != level) return;
             CachedChunk previous = getChunk(chunkX, chunkZ);
             String previousDimension = chunkDimensions.get(chunkPosition);
@@ -1989,6 +2139,14 @@ public class CompensatedWorld {
             }
             if (terrainListener != null) terrainListener.columnLoaded(chunkX, chunkZ);
         });
+    }
+
+    /** The client handled the column sent with {@code transaction}: one in flight sent no later is in the world. */
+    private void landInFlight(long chunkPosition, int transaction) {
+        InFlightColumn sent = inFlight.get(chunkPosition);
+        if (sent == null || sent.transaction() > transaction) return;
+        inFlight.remove(chunkPosition);
+        chunksChanged();
     }
 
     public void mergeIntoCache(CachedChunk existingColumn, CachedSection[] toMerge, int chunkX, int chunkZ) {
@@ -2034,7 +2192,7 @@ public class CompensatedWorld {
             CachedSection section = sections[sectionIndex];
             if (section != null) {
                 sections[sectionIndex] = SectionPool.forChunk(dimension, chunkX, sectionIndex, chunkZ)
-                        .internRetained(section);
+                        .internRetained(section, emptySectionsHoldOnlyAir());
             }
         }
     }
@@ -2165,6 +2323,7 @@ public class CompensatedWorld {
     public void removeChunkLater(String dimension, int chunkX, int chunkZ, int transaction) {
         long chunkPosition = chunkPositionToLong(chunkX, chunkZ);
         serverBlockView.columnSent(chunkX, chunkZ);
+        if (inFlight.remove(chunkPosition) != null) chunksChanged();
         int queuedLevel = level;
         player.latencyUtils.addRealTimeTask(transaction, () -> {
             serverBlockView.columnApplied(chunkX, chunkZ);
@@ -2319,6 +2478,7 @@ public class CompensatedWorld {
     }
 
     public void clearChunksForDimension(String dimension) {
+        if (inFlight.values().removeIf(sent -> sent.dimension().equals(dimension))) chunksChanged();
         if (dimension.equals(visibleDimension)) clientChunkCache.clearLevel();
         Iterator<Map.Entry<Long, CachedChunk>> iterator = chunks.entrySet().iterator();
         while (iterator.hasNext()) {
@@ -2368,6 +2528,7 @@ public class CompensatedWorld {
         }
         sectionPoolLeases.clear();
         chunks.clear();
+        inFlight.clear();
         chunksChanged();
         chunkDimensions.clear();
         pendingReinternSections.clear();

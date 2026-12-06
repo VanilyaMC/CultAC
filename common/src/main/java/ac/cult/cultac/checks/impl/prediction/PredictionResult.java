@@ -127,6 +127,16 @@ public class PredictionResult {
     @Setter
     Boolean desiredOnGround = null;
 
+    /** Whether the tick is a move holding the ground the client stood on at a teleport's destination. */
+    @Getter
+    @Setter
+    boolean groundHeld;
+
+    /** Whether the tick was predicted with the columns the server sent whose proofs are in flight. */
+    @Getter
+    @Setter
+    boolean inFlightWorld;
+
     @Setter
     Object profileResult;
 
@@ -182,6 +192,25 @@ public class PredictionResult {
         this.flagSeverity += flagSeverity;
         if (flags.isEmpty()) flags = new ArrayList<>(2);
         flags.add(new Flag(check, message, flagSeverity));
+    }
+
+    /** Drops the flags of {@code check} and their severity, leaving every other flag on this result. */
+    public void removeFlags(Class<? extends Check> check) {
+        if (getFlag(check) == null) {
+            return;
+        }
+        List<Flag> kept = new ArrayList<>(flags.size());
+        double severity = 0.0D;
+        for (Flag flag : flags) {
+            if (flag.getCheck().getClass() != check) {
+                kept.add(flag);
+                severity += flag.getSeverity();
+            }
+        }
+        flags = kept;
+        if (!isExempt) {
+            flagSeverity = severity;
+        }
     }
 
     public boolean hasFlag(Class<? extends Check> check) {
