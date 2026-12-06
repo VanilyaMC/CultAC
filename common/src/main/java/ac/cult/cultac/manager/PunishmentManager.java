@@ -339,7 +339,7 @@ public class PunishmentManager implements ConfigReloadable {
                                             .sendAlert(player, safeGet(verbose), check.getDisplayName(), vl);
                                 case "[log]" -> {
                                     // Binary flags already stored a row; avoid an extra legacy text row.
-                                    if (!check.isLastFlagStoredBinaryVerbose()) {
+                                    if (!check.isLastFlagStoredBinaryVerbose() && check.historyDue()) {
                                         String verboseWithoutGl =
                                                 safeGet(logVerbose).replaceAll(" /gl .*", "");
                                         CultAPI.INSTANCE

@@ -438,7 +438,7 @@ public class Check extends CultProcessor implements AbstractCheck {
      * last stored one within that interval is left out of the history only (its violation count, setback, punishment and
      * alert are unchanged), so a flood of one check's flags does not become a flood of database rows.
      */
-    boolean historyDue() {
+    public boolean historyDue() {
         if (historyMinIntervalMs <= 0) return true;
         long now = System.currentTimeMillis();
         if (now - lastHistoryWriteMs < historyMinIntervalMs) return false;
