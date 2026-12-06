@@ -74,9 +74,10 @@ linear-interpolation-channels:
 # their own flags. Plugins that listen for flag events see no flag of a check no group names. A reload applies a change.
 skip-unheld-checks: false
 
-# Checks that record no flag (no alert, no setback, no packet cancel, no history row) in the worlds listed. For worlds where
-# nobody can fight: list the combat checks by their check name. Movement, breaking, placing and packet checks stay on
-# unless you list them. Empty lists, the default, change nothing. A reload applies a change.
+# Checks that record no flag (no alert, no punishment, no history row) in the worlds listed. The reach checks still cancel
+# an attack they judge impossible, because that cancel does not depend on a recorded flag; silence does not lift it. For
+# worlds where nobody can fight: list the combat checks by their check name. Movement, breaking, placing and packet
+# checks stay on unless you list them. Empty lists, the default, change nothing. A reload applies a change.
 silent-in-worlds:
   worlds: []
   checks: []
@@ -123,6 +124,18 @@ Simulation:
     # This is to stop the player from gathering too many violations and never being able to clear them all
     # Default advantage ceiling (x axis = seconds, y axis = 1/1000 block): https://www.desmos.com/calculator/4lovswdarj
     max-ceiling: 4
+    # Offsets of up to glide-tolerance blocks while fall flying (elytra), in a riptide spin and glide-tolerance-ticks-after ticks
+    # after either pass without a flag, within a budget of glide-tolerance-budget blocks that leaks glide-tolerance-leak a tick.
+    # Defaults: glide-tolerance 0.25, glide-tolerance-budget 1.5, glide-tolerance-leak 0.05, glide-tolerance-ticks-after 5.
+    # glide-tolerance: 0 turns it off. A leak as large as the offsets lets a client that adds that offset every tick pass for
+    # the whole flight (0.05 a tick is 1 block a second). glide-tolerance-fading-only: true passes only a run whose offset
+    # falls on each tick, the shape of a velocity the engine lost, and starts a new run only once the budget has leaked away;
+    # false, the default, keeps the earlier behaviour. Lower glide-tolerance-leak with it, for example to 0.01.
+    glide-tolerance: 0.25
+    glide-tolerance-budget: 1.5
+    glide-tolerance-leak: 0.05
+    glide-tolerance-ticks-after: 5
+    glide-tolerance-fading-only: false
 
 # Checks to see if a player entered a block during a movement
 Phase:

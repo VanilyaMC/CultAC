@@ -84,4 +84,55 @@ class GlideToleranceTest {
         tolerance.reset();
         assertFalse(tolerance.tolerate(false, true, 0.05, DEFAULTS));
     }
+
+    private static final Settings FADING = new Settings(
+            DEFAULTS.tolerance(), DEFAULTS.budget(), 0.01, DEFAULTS.ticksAfter(), true);
+
+    /** The default keeps the earlier behaviour: a steady 0.05 a tick passes for as long as the flight lasts. */
+    @Test
+    void byDefaultASteadyOffsetAtTheLeakPassesForever() {
+        GlideTolerance tolerance = new GlideTolerance();
+        for (int tick = 0; tick < 2000; tick++) {
+            assertTrue(tolerance.tolerate(true, true, DEFAULTS.leak(), DEFAULTS), "tick " + tick);
+        }
+    }
+
+    @Test
+    void fadingOnlyFlagsASteadyOffset() {
+        GlideTolerance tolerance = new GlideTolerance();
+        assertTrue(tolerance.tolerate(true, true, 0.05, FADING));
+        assertFalse(tolerance.tolerate(true, true, 0.05, FADING), "an offset that does not fall flags");
+        assertFalse(tolerance.tolerate(true, true, 0.05, FADING));
+    }
+
+    @Test
+    void fadingOnlyStillPassesTheLiveFlight() {
+        GlideTolerance tolerance = new GlideTolerance();
+        for (double offset : LIVE_FLIGHT) {
+            assertTrue(tolerance.tolerate(true, true, offset, FADING), "offset " + offset);
+        }
+    }
+
+    /** Short runs that restart at once are a steady offset in pieces: a run starts only after the budget leaked away. */
+    @Test
+    void fadingOnlyDoesNotAllowRunsToFollowEachOther() {
+        GlideTolerance tolerance = new GlideTolerance();
+        int passed = 0;
+        for (int tick = 0; tick < 1000; tick++) {
+            // 0.05 at the start of a run, a clean tick between: the pattern 0.025 a tick would pass without the rule.
+            if (tick % 2 == 0 && tolerance.tolerate(true, true, 0.05, FADING)) passed++;
+            else if (tick % 2 == 1) tolerance.tolerate(true, false, 0.0, FADING);
+        }
+        // 0.05 passes, then the budget needs 5 ticks at 0.01 to leak: one pass per 6 ticks at most.
+        assertTrue(passed <= 1000 / 6 + 1, "passed " + passed);
+    }
+
+    @Test
+    void fadingOnlyNeedsAStrictFall() {
+        GlideTolerance tolerance = new GlideTolerance();
+        assertTrue(tolerance.tolerate(true, true, 0.08, FADING));
+        assertTrue(tolerance.tolerate(true, true, 0.07, FADING));
+        assertFalse(tolerance.tolerate(true, true, 0.07, FADING), "equal is not a fall");
+        assertFalse(tolerance.tolerate(true, true, 0.09, FADING), "a rise flags");
+    }
 }
