@@ -355,7 +355,12 @@ public class Check extends CultProcessor implements AbstractCheck {
 
     /** Whether config.yml's {@code silent-in-worlds} holds this check quiet in the player's world. */
     private boolean silentInThisWorld() {
-        return worldSilence.names(checkName) && worldSilence.silences(checkName, player.getWorldName());
+        return worldSilence.names(checkName) && worldSilence.silences(checkName, worldNameForSilence());
+    }
+
+    /** The world {@code silent-in-worlds} judges; a seam for tests, as a flag is rare enough to ask the platform. */
+    @Nullable String worldNameForSilence() {
+        return player.getWorldName();
     }
 
     /** A flag of an unheld check that runs counts toward the check's own setbacks and reaches no consumer. */
@@ -433,7 +438,7 @@ public class Check extends CultProcessor implements AbstractCheck {
      * last stored one within that interval is left out of the history only (its violation count, setback, punishment and
      * alert are unchanged), so a flood of one check's flags does not become a flood of database rows.
      */
-    private boolean historyDue() {
+    boolean historyDue() {
         if (historyMinIntervalMs <= 0) return true;
         long now = System.currentTimeMillis();
         if (now - lastHistoryWriteMs < historyMinIntervalMs) return false;
