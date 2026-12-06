@@ -311,4 +311,68 @@ class GlideToleranceTest {
         assertFalse(tolerance.tolerate(true, true, 0.07, FADING));
         assertFalse(tolerance.tolerate(true, true, 0.09, FADING));
     }
+
+    private static final Settings LEAK01 = new Settings(
+            DEFAULTS.tolerance(), DEFAULTS.budget(), 0.01, DEFAULTS.ticksAfter(), true, 0.05, 0.005);
+    private static final Settings START = new Settings(
+            DEFAULTS.tolerance(), DEFAULTS.budget(), 0.01, DEFAULTS.ticksAfter(), true, 0.05, 0.005, 0.5, 0.0125);
+
+    /** One hop with the elytra on: a glide starts with the offset 0.11, then {@code gap - 1} ticks with no glide. */
+    private static int flaggedHops(Settings settings, int hops, int period) {
+        GlideTolerance tolerance = new GlideTolerance();
+        int flagged = 0;
+        for (int hop = 0; hop < hops; hop++) {
+            if (!tolerance.tolerate(true, true, 0.11, settings)) flagged++;
+            for (int tick = 1; tick < period; tick++) tolerance.tolerate(false, false, 0.0, settings);
+        }
+        return flagged;
+    }
+
+    /** A real hopper (9 ticks a hop): the main budget at leak 0.01 runs out, the start budget never does. */
+    @Test
+    void theStartBudgetCarriesARealHopperAndTheMainBudgetAloneDoesNot() {
+        assertTrue(flaggedHops(LEAK01, 400, 9) > 0, "without the start budget the hopper flags");
+        assertEquals(0, flaggedHops(START, 400, 9), "with it the hopper never flags");
+    }
+
+    /**
+     * Starting and stopping a glide faster than a real hopper does: it passes no more than the two budgets and their
+     * leaks give (the start budget adds its own leak to the ceiling), and it flags once they run out.
+     */
+    @Test
+    void aFastStartStopIsBoundedByTheTwoBudgets() {
+        int hops = 400;
+        int period = 4;
+        int flagged = flaggedHops(START, hops, period);
+        assertTrue(flagged > 0, "starts every 4 ticks flag in the end");
+        double passed = (hops - flagged) * 0.11;
+        double bound = START.budget() + START.leak() * hops * period + START.startBudget() + START.startLeak() * hops * period;
+        assertTrue(passed <= bound + 1.0E-9, "passed " + passed + " of at most " + bound);
+    }
+
+    /** Glide starts draw on their own budget: the main budget stays full for a client that adds speed in a glide. */
+    @Test
+    void theStartsDoNotSpendTheMainBudget() {
+        Settings plain = new Settings(
+                DEFAULTS.tolerance(), DEFAULTS.budget(), 0.01, DEFAULTS.ticksAfter(), false, 0.0, 0.0, 0.5, 0.0125);
+        GlideTolerance tolerance = new GlideTolerance();
+        // 20 hop starts first: they would have used 2.2 of a main budget of 1.5 if they drew on it
+        for (int hop = 0; hop < 20; hop++) {
+            tolerance.tolerate(true, true, 0.11, plain);
+            for (int tick = 1; tick < 12; tick++) tolerance.tolerate(false, false, 0.0, plain);
+        }
+        int passed = 0;
+        for (int tick = 0; tick < 30; tick++) {
+            // one glide of 30 ticks with a steady 0.2: its first tick is a start, the rest draw on the main budget
+            if (tolerance.tolerate(true, true, 0.2, plain)) passed++;
+        }
+        // the main budget of 1.5 (plus its leak) passes about eight ticks of 0.2, as if no start had come before
+        assertTrue(passed >= 6 && passed <= 12, "passed " + passed);
+    }
+
+    @Test
+    void theStartBudgetDefaultsToOff() {
+        assertEquals(0.0D, Settings.DEFAULTS.startBudget());
+        assertEquals(0.0D, Settings.DEFAULTS.startLeak());
+    }
 }

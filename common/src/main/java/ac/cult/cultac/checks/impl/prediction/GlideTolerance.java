@@ -51,21 +51,34 @@ public final class GlideTolerance {
             int ticksAfter,
             boolean fadingOnly,
             double fadingSlack,
-            double fadingFloor) {
+            double fadingFloor,
+            double startBudget,
+            double startLeak) {
         public static final Settings DEFAULTS =
-                new Settings(DEFAULT_TOLERANCE, DEFAULT_BUDGET, DEFAULT_LEAK, DEFAULT_TICKS_AFTER, false, 0.0D, 0.0D);
+                new Settings(DEFAULT_TOLERANCE, DEFAULT_BUDGET, DEFAULT_LEAK, DEFAULT_TICKS_AFTER, false, 0.0D, 0.0D, 0.0D, 0.0D);
 
         public Settings(double tolerance, double budget, double leak, int ticksAfter) {
-            this(tolerance, budget, leak, ticksAfter, false, 0.0D, 0.0D);
+            this(tolerance, budget, leak, ticksAfter, false, 0.0D, 0.0D, 0.0D, 0.0D);
         }
 
         public Settings(double tolerance, double budget, double leak, int ticksAfter, boolean fadingOnly) {
-            this(tolerance, budget, leak, ticksAfter, fadingOnly, 0.0D, 0.0D);
+            this(tolerance, budget, leak, ticksAfter, fadingOnly, 0.0D, 0.0D, 0.0D, 0.0D);
         }
 
         public Settings(
                 double tolerance, double budget, double leak, int ticksAfter, boolean fadingOnly, double fadingSlack) {
-            this(tolerance, budget, leak, ticksAfter, fadingOnly, fadingSlack, 0.0D);
+            this(tolerance, budget, leak, ticksAfter, fadingOnly, fadingSlack, 0.0D, 0.0D, 0.0D);
+        }
+
+        public Settings(
+                double tolerance,
+                double budget,
+                double leak,
+                int ticksAfter,
+                boolean fadingOnly,
+                double fadingSlack,
+                double fadingFloor) {
+            this(tolerance, budget, leak, ticksAfter, fadingOnly, fadingSlack, fadingFloor, 0.0D, 0.0D);
         }
 
         static Settings from(ConfigManager config) {
@@ -76,7 +89,9 @@ public final class GlideTolerance {
                     config.getIntElse("Simulation.glide-tolerance-ticks-after", DEFAULT_TICKS_AFTER),
                     config.getBooleanElse("Simulation.glide-tolerance-fading-only", false),
                     Math.max(0.0D, config.getDoubleElse("Simulation.glide-tolerance-fading-slack", 0.0D)),
-                    Math.max(0.0D, config.getDoubleElse("Simulation.glide-tolerance-fading-floor", 0.0D)));
+                    Math.max(0.0D, config.getDoubleElse("Simulation.glide-tolerance-fading-floor", 0.0D)),
+                    Math.max(0.0D, config.getDoubleElse("Simulation.glide-tolerance-start-budget", 0.0D)),
+                    Math.max(0.0D, config.getDoubleElse("Simulation.glide-tolerance-start-leak", 0.0D)));
         }
 
         /** Whether {@code offset} fades from {@code previous}: below it, or up to {@code fadingSlack} above it. */
@@ -84,6 +99,9 @@ public final class GlideTolerance {
             return fadingSlack > 0.0D ? offset <= previous * (1.0D + fadingSlack) : offset < previous;
         }
     }
+
+    /** What the glide starts have used of {@code startBudget}; it leaks {@code startLeak} a tick on its own. */
+    private double startUsed;
 
     private int ticksSinceGlide = Integer.MAX_VALUE;
     private double used;
@@ -121,6 +139,7 @@ public final class GlideTolerance {
             ticksSinceGlide++;
         }
         used = Math.max(0.0D, used - settings.leak());
+        startUsed = Math.max(0.0D, startUsed - settings.startLeak());
         if (used == 0.0D) exhausted = false;
         boolean runContinues = !glideStart && ticksSinceFlagged <= settings.ticksAfter();
         double previousOffset = lastFlaggedOffset;
@@ -132,6 +151,14 @@ public final class GlideTolerance {
             ticksSinceFlagged++;
         }
         if (!onlyOffsetFlags || ticksSinceGlide > settings.ticksAfter()) return false;
+        if (settings.startBudget() > 0.0D && settings.startLeak() > 0.0D && glideStart && offset < settings.tolerance()) {
+            // A glide that starts leaves the same start offset every time; it has a budget of its own so that the
+            // main budget, and the ceiling it sets for a client that adds speed, stay where they are.
+            if (startUsed + offset <= settings.startBudget()) {
+                startUsed += offset;
+                return true;
+            }
+        }
         if (exhausted || !(offset < settings.tolerance())) return false;
         // A real client's glide leaves a steady offset of about 0.0014 a tick (VanilyaTV on CultAC fa6645f, 2026-12-06,
         // 16:24:41-16:24:52): it does not fade, and below the floor it does not need to.
@@ -161,6 +188,7 @@ public final class GlideTolerance {
         ticksSinceFlagged = Integer.MAX_VALUE;
         flatStreak = 0;
         previousGlide = false;
+        startUsed = 0.0D;
     }
 
     /** Whether {@code check} is one of the offset flags a glide tick may pass. */

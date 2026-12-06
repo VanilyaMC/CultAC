@@ -143,6 +143,13 @@ Simulation:
     # With fading-only: offsets up to this many blocks a tick pass without having to fade (the budget and its leak still
     # bound them). A real client's glide leaves a steady offset of about 0.0014 that does not fade. 0, the default, has no floor.
     glide-tolerance-fading-floor: 0.0
+    # A glide that starts again (a hop with the elytra on) leaves the same start offset every time, about 0.11 blocks.
+    # With glide-tolerance-start-budget and glide-tolerance-start-leak both above 0, the first tick of each glide
+    # draws that offset from a budget of its own (glide-tolerance-start-budget blocks, leaking glide-tolerance-start-leak
+    # a tick) and passes while it holds; the main budget and its leak, and the ceiling they set, stay as they are.
+    # 0, the default, has no start budget (the earlier behaviour).
+    glide-tolerance-start-budget: 0.0
+    glide-tolerance-start-leak: 0.0
 
 # Checks to see if a player entered a block during a movement
 Phase:
