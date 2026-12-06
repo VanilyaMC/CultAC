@@ -254,4 +254,29 @@ class GlideToleranceTest {
     void theSlackDefaultsToZero() {
         assertEquals(0.0D, Settings.DEFAULTS.fadingSlack());
     }
+
+    private static final Settings FLOOR = new Settings(
+            DEFAULTS.tolerance(), DEFAULTS.budget(), 0.01, DEFAULTS.ticksAfter(), true, 0.05, 0.005);
+
+    /** The steady offset of a real glide (VanilyaTV, 2026-12-06: 0.001418 a tick for 14 seconds): flags without the floor. */
+    @Test
+    void aRealGlidesSteadyOffsetNeedsTheFloor() {
+        double[] series = new double[600];
+        java.util.Arrays.fill(series, 0.001418);
+        assertTrue(count(run(series, SLACK), series, false) > 500, "without the floor it flags");
+        assertEquals(0, count(run(series, FLOOR), series, false), "the floor lets it pass");
+        assertBounded(run(series, FLOOR), FLOOR);
+    }
+
+    @Test
+    void aSteadyOffsetAboveTheFloorStillFlags() {
+        double[] series = new double[600];
+        java.util.Arrays.fill(series, 0.006);
+        assertTrue(count(run(series, FLOOR), series, false) > 500);
+    }
+
+    @Test
+    void theFloorDefaultsToZero() {
+        assertEquals(0.0D, Settings.DEFAULTS.fadingFloor());
+    }
 }

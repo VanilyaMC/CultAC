@@ -140,6 +140,9 @@ Simulation:
     # noise in the prediction). 0, the default, needs a strictly smaller offset. A rejected tick or a clean tick between
     # flagged ticks does not end the run; the budget and its leak still bound what passes.
     glide-tolerance-fading-slack: 0.0
+    # With fading-only: offsets up to this many blocks a tick pass without having to fade (the budget and its leak still
+    # bound them). A real client's glide leaves a steady offset of about 0.0014 that does not fade. 0, the default, has no floor.
+    glide-tolerance-fading-floor: 0.0
 
 # Checks to see if a player entered a block during a movement
 Phase:
